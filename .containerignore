@@ -1,0 +1,6 @@
+*
+!requirements.lock
+!NOTICE.md
+!sonora
+!scripts
+**/__pycache__

@@ -1,0 +1,6 @@
+# Runtime. Compile with: uv pip compile --generate-hashes --python-version 3.12 --python-platform x86_64-manylinux_2_28 -o requirements.lock requirements.in
+starlette
+uvicorn
+numpy
+neutts==2.1.0
+pokka-tts==1.2.0

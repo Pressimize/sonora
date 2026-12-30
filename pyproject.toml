@@ -1,0 +1,9 @@
+[project]
+name = "sonora"
+version = "0.1.0"
+description = "CPU speech synthesis behind an authenticated, bounded queue"
+requires-python = ">=3.12"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

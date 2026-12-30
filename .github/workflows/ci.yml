@@ -1,0 +1,50 @@
+name: CI
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements-dev.txt
+      - run: python -m pytest -q
+
+  # Builds the image and starts it without any model: it must run non-root, refuse requests without a
+  # token and report itself not ready. Synthesis needs the weights and is checked by scripts/smoke.py.
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker build -f Containerfile -t sonora:ci .
+      - run: test "$(docker run --rm --network none --entrypoint id sonora:ci -u)" = 10001
+      - name: Start without models, offline and read-only
+        run: |
+          echo "ci:$(openssl rand -hex 24)" > "$RUNNER_TEMP/tokens"
+          chmod 644 "$RUNNER_TEMP/tokens"
+          docker run -d --name sonora --network none --read-only --tmpfs /tmp --cap-drop all \
+            -v "$RUNNER_TEMP/tokens:/run/secrets/sonora_tokens:ro" sonora:ci
+          sleep 5
+          docker exec sonora python -c '
+          import urllib.request, urllib.error
+          def status(path):
+              try:
+                  return urllib.request.urlopen("http://127.0.0.1:8765" + path, timeout=5).status
+              except urllib.error.HTTPError as error:
+                  return error.code
+          assert status("/health") == 503
+          assert status("/v1/models") == 401
+          '
+          docker exec sonora python -c 'from neutts import _runtime; _runtime.load(); import pokka'
