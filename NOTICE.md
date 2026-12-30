@@ -22,7 +22,10 @@ that would redistribute those presets.
 
 ## Other Python dependencies
 
-Their licence files stay in the image under `site-packages/*.dist-info`.
+Where supplied by the wheels, license files are in `site-packages/*.dist-info`.
+The tokenizers wheel omits the license file. See [tokenizers](https://github.com/huggingface/tokenizers).
+Wheels may bundle native code, including [libsndfile](https://github.com/libsndfile/libsndfile)
+with LGPL components. Check upstream terms for each dependency.
 
 ## Authors and license
 

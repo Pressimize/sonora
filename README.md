@@ -5,7 +5,7 @@ No speech recognition, voice cloning, cloud request or model download. Plan and 
 
 ## Quickstart (local build only)
 
-Needs Linux x86-64, rootless Podman and the model weights, which you download yourself (see
+Needs Linux x86-64, rootless Podman, the Hugging Face CLI (hf), curl and OpenSSL. NeuTTS requires AVX2 and FMA. Download weights separately (see
 [Configuration](#configuration)). Pokka Mini alone is enough for a first run; an engine without weights is
 simply not offered.
 
@@ -13,23 +13,36 @@ simply not offered.
 voice presets of third parties ([NOTICE.md](NOTICE.md)).
 
 ```sh
-# 1. in this folder
+# 1. In this folder, with model files outside the build context
+set -eu
+MODELS="$HOME/.local/share/sonora-models"
+hf download bgub/pokka --revision 1d01f1defb43f71f35869675f0dd00be3a366ed1 --include "pokka-mini-q8/*" --local-dir "$MODELS/pokka"
+test -r "$MODELS/pokka/pokka-mini-q8/model.safetensors"
 podman build -t localhost/sonora:dev .
 
-# 2. one token per client, stored as a Podman secret
+# 2. Save TOKEN in your client secret store before closing this shell.
 TOKEN=$(openssl rand -hex 24)
 printf 'example-client:%s\n' "$TOKEN" | podman secret create sonora_tokens -
 
 # 3. start, reachable from this machine only (adjust the model path)
 podman run -d --name sonora --read-only --tmpfs /tmp --cap-drop all --security-opt no-new-privileges \
   --cpus 2 --memory 2g --secret sonora_tokens,uid=10001,gid=10001,mode=0400 \
-  -v /srv/models/pokka-mini:/models/pokka-mini:ro,Z \
+  -v "$MODELS/pokka/pokka-mini-q8":/models/pokka-mini:ro,Z \
   -e SONORA_HOST=0.0.0.0 -p 127.0.0.1:8765:8765 localhost/sonora:dev
 
-# 4. pick a voice id, then speak
-curl -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:8765/v1/voices?model=pokka-mini"
-curl -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
-  -d '{"model":"pokka-mini","voice":"<voice-id>","input":"Hello from Sonora."}' \
+# 4. Wait for readiness and try an English preset.
+wait_for_sonora() {
+  for i in $(seq 1 90); do
+    curl -fs --max-time 2 http://127.0.0.1:8765/health >/dev/null && return 0
+    sleep 1
+  done
+  podman logs sonora
+  return 1
+}
+wait_for_sonora
+curl -fsS -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:8765/v1/voices?model=pokka-mini"
+curl -fsS -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"model":"pokka-mini","voice":"en-us-f","language":"en","input":"Hello from Sonora."}' \
   -o hello.wav http://127.0.0.1:8765/v1/audio/speech
 ```
 
@@ -80,34 +93,44 @@ that already runs cannot be interrupted: it finishes unheard, and the next one s
 | `SONORA_POKKA_DIR` | image: `/models/pokka-mini` | the `pokka-mini-q8` folder of `bgub/pokka` |
 
 Get the weights once, outside the service, and mount them read-only. NeuTTS is gated: accept its terms on
-Hugging Face first. Tested revisions: NeuTTS `0d00c58515ae2063ef41a9781a64005a0bab6ed0` (the SDK's pin, not
-yet run here), Pokka `1d01f1defb43f71f35869675f0dd00be3a366ed1`.
+Hugging Face first. Tested revisions: NeuTTS `0d00c58515ae2063ef41a9781a64005a0bab6ed0`, Pokka `1d01f1defb43f71f35869675f0dd00be3a366ed1`.
 
 ## Run with both engines
 
+Continue in the same shell after the quickstart. Accept the terms for
+[NeuTTS Mini 1](https://huggingface.co/neuphonic/neutts-mini-1) and sign in with
+`hf auth login` on the host. The following replaces only the disposable quickstart
+container. It reuses the image and client secret. Stop here if you need to keep that container.
+
 ```sh
-podman build -t localhost/sonora:dev .
-printf 'example-client:%s\n' "$(openssl rand -hex 24)" | podman secret create sonora_tokens -
+hf download neuphonic/neutts-mini-1 neutts-backbone-q8_0.gguf neutts-decoder-q8_0.gguf --revision 0d00c58515ae2063ef41a9781a64005a0bab6ed0 --local-dir "$MODELS/neutts-mini-1"
+podman stop sonora
+podman rm sonora
 podman run -d --name sonora --read-only --tmpfs /tmp --cap-drop all --security-opt no-new-privileges \
   --cpus 2 --memory 2g --secret sonora_tokens,uid=10001,gid=10001,mode=0400 \
-  -v /srv/models/neutts-mini-1:/models/neutts-mini-1:ro,Z \
-  -v /srv/models/pokka-mini:/models/pokka-mini:ro,Z \
+  -v "$MODELS/neutts-mini-1":/models/neutts-mini-1:ro,Z \
+  -v "$MODELS/pokka/pokka-mini-q8":/models/pokka-mini:ro,Z \
   -e SONORA_HOST=0.0.0.0 -p 127.0.0.1:8765:8765 localhost/sonora:dev
+wait_for_sonora
+curl -fsS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8765/v1/models
 ```
 
-The model folders must be readable for uid 10001. Inside the container the server must listen on
+Check that both model IDs appear. Health requires only one engine. The model folders must be readable for uid 10001. Inside the container the server must listen on
 `0.0.0.0` to be published; keep the published address on loopback until network access is wanted.
 
 ## Test
 
+Use a fresh Python 3.12 virtual environment for pytest. Run the container checks after starting both engines.
+
 ```sh
-pip install -r requirements-dev.txt && python -m pytest          # no SDK, no weights
+pip install --require-hashes -r requirements-dev.lock && python -m pytest          # no SDK, no weights
 podman exec -w /app/scripts sonora python -B smoke.py            # both models, both languages
 podman exec -w /app/scripts sonora python -B smoke.py --expect pokka-mini --all-voices
 podman exec -w /app/scripts sonora python -B bench.py
 ```
 
-`requirements.lock` pins every package by hash; its header holds the command that rebuilds it.
+`requirements.lock` pins every package by hash; its header holds the command that rebuilds it. Refresh the test lock with
+`uv pip compile --no-header --no-annotate --generate-hashes --universal --python-version 3.12 requirements-dev.txt -o requirements-dev.lock`.
 The base image is pinned by digest.
 
 ## Measured (x86-64 Linux, 2026-12-30)

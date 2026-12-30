@@ -7,9 +7,10 @@ COPY requirements.lock ./
 RUN pip install --require-hashes --only-binary=:all: -r requirements.lock \
     && pip check \
     && useradd --system --uid 10001 --user-group --no-create-home sonora
-COPY NOTICE.md ./
+COPY LICENSE NOTICE.md ./
 COPY sonora ./sonora
 COPY scripts ./scripts
+RUN chmod -R a+rX /app
 
 # HOME and caches point at /tmp so the root filesystem can be mounted read-only.
 ENV HOME=/tmp \
